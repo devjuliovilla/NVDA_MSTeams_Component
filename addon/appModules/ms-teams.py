@@ -38,9 +38,13 @@ MY_BODY_CLASS = "fui-ChatMyMessage__body"
 
 # Límites para no recorrer árboles enormes si Teams cambia su estructura.
 MAX_ANCESTOR_DEPTH = 60
-# Cada nodo cuesta ~0,7 ms; 1500 nodos ≈ 1 segundo como máximo.
+# Cada nodo cuesta ~0,7 ms, pero recién cambiado el chat puede costar mucho más
+# (se vio un recorrido de 3,5 s): por eso además hay un límite de tiempo.
 MAX_FALLBACK_NODES = 1500
 MAX_PANE_NODES = 1500
+MAX_SEARCH_SECONDS = 1.0
+# Niveles a subir desde la lista hasta el panel de mensajes.
+MAX_PANE_DEPTH = 15
 MAX_TEXT_DEPTH = 15
 MAX_MY_NAME_SCAN = 30
 MAX_DUMP_NODES = 400
@@ -104,16 +108,35 @@ def _findDescendant(obj, predicate, maxDepth):
 	return None
 
 
-def _findById(root, domId, maxNodes):
-	"""Búsqueda en anchura de un id, con un límite de nodos visitados."""
+def _findById(root, domId, maxNodes, maxSeconds=MAX_SEARCH_SECONDS):
+	"""Búsqueda en anchura de un id, con un límite de nodos visitados y de tiempo."""
 	queue = deque([root])
 	visited = 0
+	deadline = time.perf_counter() + maxSeconds
 	while queue and visited < maxNodes:
+		if time.perf_counter() > deadline:
+			log.debug(f"teamsChat: búsqueda de {domId} cortada por tiempo tras {visited} nodos")
+			return None
 		node = queue.popleft()
 		visited += 1
 		if _domId(node) == domId:
 			return node
 		queue.extend(_children(node))
+	return None
+
+
+def _paneAncestor(chatList):
+	"""Panel de mensajes que contiene la lista, o None."""
+	obj = chatList
+	for _ in range(MAX_PANE_DEPTH):
+		try:
+			obj = obj.parent
+		except Exception:
+			return None
+		if obj is None:
+			return None
+		if _domId(obj) == MESSAGE_PANE_ID:
+			return obj
 	return None
 
 
@@ -381,6 +404,9 @@ class AppModule(appModuleHandler.AppModule):
 		# Al cambiar de chat cambia el título y se vuelve a buscar.
 		self._cachedChatList = None
 		self._cachedDocName = None
+		# Panel de mensajes de esa lista: parece sobrevivir al cambio de chat,
+		# y buscar dentro de él es mucho más rápido que recorrer el documento.
+		self._cachedPane = None
 		# Última pulsación: (índice, momento en que terminó, nº de pulsaciones, mensaje).
 		self._lastPress = None
 		# Abrimos un menú y el usuario cambió de ventana antes de usarlo:
@@ -426,6 +452,15 @@ class AppModule(appModuleHandler.AppModule):
 
 	def _findChatList(self):
 		"""Devuelve (lista, método usado) o (None, None)."""
+		start = time.perf_counter()
+		chatList, method = self._findChatListUntimed()
+		elapsed = (time.perf_counter() - start) * 1000
+		# Lo normal (ancestro, caché) es rápido: solo anotamos las búsquedas largas.
+		if method not in ("ancestro", "caché") or elapsed > 300:
+			log.debug(f"teamsChat: buscar lista {elapsed:.0f} ms ({method or 'no encontrada'})")
+		return chatList, method
+
+	def _findChatListUntimed(self):
 		pane = None
 		docName = None
 		for start in (api.getFocusObject(), api.getNavigatorObject()):
@@ -449,6 +484,13 @@ class AppModule(appModuleHandler.AppModule):
 			found = _findById(pane, CHAT_LIST_ID, MAX_PANE_NODES)
 			if found:
 				return self._remember(found, docName), "panel"
+		# Foco fuera del panel (por ejemplo, en la lista de chats justo después
+		# de cambiar de chat): probar el panel de la última vez.
+		cachedPane = self._cachedPane
+		if cachedPane is not None and cachedPane is not pane and _domId(cachedPane) == MESSAGE_PANE_ID:
+			found = _findById(cachedPane, CHAT_LIST_ID, MAX_PANE_NODES)
+			if found:
+				return self._remember(found, docName), "panel guardado"
 		found = self._findChatListInBuffer()
 		if found:
 			return self._remember(found, docName), "búfer"
@@ -458,6 +500,8 @@ class AppModule(appModuleHandler.AppModule):
 		return None, None
 
 	def _remember(self, chatList, docName=None):
+		if chatList is not self._cachedChatList:
+			self._cachedPane = _paneAncestor(chatList) or self._cachedPane
 		self._cachedChatList = chatList
 		self._cachedDocName = docName if docName is not None else self._currentDocName()
 		return chatList
@@ -466,6 +510,7 @@ class AppModule(appModuleHandler.AppModule):
 		"""Búsqueda rápida en el búfer de modo exploración de NVDA."""
 		ti = getattr(api.getFocusObject(), "treeInterceptor", None)
 		if ti is None or not hasattr(ti, "_iterNodesByAttribs"):
+			log.debug("teamsChat: sin búfer de exploración")
 			return None
 		try:
 			for item in ti._iterNodesByAttribs({"IAccessible2::attribute_id": [CHAT_LIST_ID]}):
@@ -475,6 +520,8 @@ class AppModule(appModuleHandler.AppModule):
 		except Exception:
 			# _iterNodesByAttribs es interno de NVDA: si cambia, seguimos con el recorrido.
 			log.debugWarning("teamsChat: búsqueda en el búfer fallida", exc_info=True)
+			return None
+		log.debug(f"teamsChat: la lista no está en el búfer (listo: {getattr(ti, 'isReady', '?')})")
 		return None
 
 	def _findChatListByWalking(self):
@@ -486,6 +533,12 @@ class AppModule(appModuleHandler.AppModule):
 			doc = doc.parent
 		if doc is None:
 			return None
+		# El panel está por encima de la lista, así que la búsqueda en anchura
+		# lo encuentra antes; desde él, la lista queda a pocos niveles.
+		pane = _findById(doc, MESSAGE_PANE_ID, MAX_FALLBACK_NODES)
+		if pane is not None:
+			self._cachedPane = pane
+			return _findById(pane, CHAT_LIST_ID, MAX_PANE_NODES)
 		return _findById(doc, CHAT_LIST_ID, MAX_FALLBACK_NODES)
 
 	def _getMessage(self, chatList, index):
