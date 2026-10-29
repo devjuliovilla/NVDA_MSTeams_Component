@@ -140,8 +140,21 @@ def _paneAncestor(chatList):
 	return None
 
 
-def _collectText(obj, depth=0):
-	"""Junta el texto visible de un objeto: los nombres de sus hojas."""
+def _isImage(obj):
+	"""Imagen enviada en el mensaje. Se distingue de los emojis por su
+	dirección blob: (las imágenes subidas por los usuarios la tienen)."""
+	if _role(obj) != Role.GRAPHIC:
+		return False
+	attrs = _attrs(obj)
+	return attrs.get("tag") == "img" and attrs.get("src", "").startswith("blob:")
+
+
+def _collectText(obj, depth=0, images=None):
+	"""Junta el texto visible de un objeto: los nombres de sus hojas.
+	Si se pasa images, las imágenes se apartan ahí en vez de leer su nombre."""
+	if images is not None and _isImage(obj):
+		images.append(obj)
+		return []
 	kids = _children(obj)
 	if not kids or depth >= MAX_TEXT_DEPTH:
 		try:
@@ -151,7 +164,7 @@ def _collectText(obj, depth=0):
 		return [name] if name else []
 	parts = []
 	for kid in kids:
-		parts.extend(_collectText(kid, depth + 1))
+		parts.extend(_collectText(kid, depth + 1, images))
 	return parts
 
 
@@ -168,7 +181,7 @@ Attachment = namedtuple("Attachment", "name url obj")
 class ChatMessage:
 	def __init__(
 		self, container, body, author, text, isMine,
-		quoteAuthor=None, quoteText=None, links=(), attachments=(),
+		quoteAuthor=None, quoteText=None, links=(), attachments=(), images=(),
 	):
 		self.container = container
 		self.body = body
@@ -180,10 +193,14 @@ class ChatMessage:
 		# Listas de (texto o nombre de archivo, dirección).
 		self.links = list(links)
 		self.attachments = list(attachments)
+		# Objetos de las imágenes del mensaje (para abrirlas en el visor).
+		self.images = list(images)
 
 	def speechText(self, myName):
 		author = "Tú" if self.isMine else (self.author or "Desconocido")
 		parts = [self.text] if self.text else []
+		if self.images:
+			parts.append("Imagen" if len(self.images) == 1 else f"{len(self.images)} imágenes")
 		if self.attachments:
 			names = ", ".join(att.name for att in self.attachments)
 			label = "Adjunto" if len(self.attachments) == 1 else f"{len(self.attachments)} adjuntos"
@@ -216,6 +233,7 @@ def _parseMessage(container, body):
 	content = _findDescendant(body, lambda o: _domId(o) == CONTENT_ID_PREFIX + msgId, 2)
 	quoteAuthor = quoteText = None
 	textParts = []
+	images = []
 	if content:
 		for part in _children(content):
 			if quoteText is None and _isQuote(part):
@@ -223,11 +241,12 @@ def _parseMessage(container, body):
 				quoteAuthor = _cleanText(_collectText(quoteKids[0]))
 				quoteText = _cleanText(_collectText(quoteKids[-1]))
 			else:
-				textParts.extend(_collectText(part))
+				textParts.extend(_collectText(part, images=images))
 	return ChatMessage(
 		container, body, author, _cleanText(textParts), isMine, quoteAuthor, quoteText,
 		_parseLinks(content) if content else [],
 		_parseAttachments(body, msgId),
+		images,
 	)
 
 
@@ -732,6 +751,9 @@ class AppModule(appModuleHandler.AppModule):
 					f"Copiar dirección del adjunto: {att.name}",
 					partial(self._copy, att.url, "Dirección copiada"),
 				))
+		for number, image in enumerate(msg.images, 1):
+			label = "Abrir imagen" if len(msg.images) == 1 else f"Abrir imagen {number}"
+			first.append((label, partial(self._openImage, image)))
 		for text, url in msg.links:
 			first.append((f"Abrir enlace: {text}", partial(_openUrl, url)))
 			rest.append((f"Copiar dirección del enlace: {text}", partial(self._copy, url, "Dirección copiada")))
@@ -769,6 +791,11 @@ class AppModule(appModuleHandler.AppModule):
 		# "Presione Entrar para abrir el archivo".
 		att.obj.setFocus()
 		_callLater(FOCUS_DELAY_MS, _pressEnterOn, att.obj)
+
+	def _openImage(self, image):
+		# La imagen se puede enfocar; como con los adjuntos, Intro debería abrirla en el visor.
+		image.setFocus()
+		_callLater(FOCUS_DELAY_MS, _pressEnterOn, image)
 
 	def _downloadAttachment(self, att):
 		# Igual que a mano: menú contextual del adjunto y opción "Descargar",

@@ -13,6 +13,7 @@ Permite leer los últimos mensajes de un chat sin mover el foco ni buscarlos con
 - **Tus mensajes se leen como "Tú"**, sin repetir tu nombre.
 - **Respuestas con cita:** primero se dice a quién responde, luego el mensaje y al final la cita: "Respondiendo a Luis, Ana, de acuerdo, Mensaje citado: …". Si la cita es tuya se dice "Respondiendo a ti".
 - **Archivos adjuntos:** se anuncian al leer el mensaje: "Ana: te paso el informe. Adjunto: informe.pdf".
+- **Imágenes:** se anuncian al final del mensaje ("Ana: mira esto. Imagen") y se pueden abrir desde la ventana de acciones.
 - **Copiar un mensaje** pulsando su atajo dos veces seguidas. Si el mensaje solo tiene un adjunto, copia la dirección del archivo.
 - **Ventana de acciones del mensaje:** copiar el texto, abrir el menú de opciones de Teams, abrir o copiar enlaces, y abrir, descargar o copiar la dirección de los archivos adjuntos. Cada opción empieza por la acción ("Abrir enlace: …", "Descargar: informe.pdf"), para saber qué hace sin escuchar la dirección entera. La descarga usa el menú contextual del propio Teams, así que el archivo va directo a tu carpeta de descargas.
 - **Ir al cuadro de redacción** desde cualquier parte del chat con un atajo.
