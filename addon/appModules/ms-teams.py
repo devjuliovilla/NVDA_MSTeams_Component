@@ -752,8 +752,9 @@ class AppModule(appModuleHandler.AppModule):
 					partial(self._copy, att.url, "Dirección copiada"),
 				))
 		for number, image in enumerate(msg.images, 1):
-			label = "Abrir imagen" if len(msg.images) == 1 else f"Abrir imagen {number}"
-			first.append((label, partial(self._openImage, image)))
+			suffix = "" if len(msg.images) == 1 else f" {number}"
+			first.append((f"Abrir imagen{suffix}", partial(self._openImage, image)))
+			first.append((f"Opciones de la imagen{suffix}", partial(self._openImageMenu, image)))
 		for text, url in msg.links:
 			first.append((f"Abrir enlace: {text}", partial(_openUrl, url)))
 			rest.append((f"Copiar dirección del enlace: {text}", partial(self._copy, url, "Dirección copiada")))
@@ -796,6 +797,32 @@ class AppModule(appModuleHandler.AppModule):
 		# La imagen se puede enfocar; como con los adjuntos, Intro debería abrirla en el visor.
 		image.setFocus()
 		_callLater(FOCUS_DELAY_MS, _pressEnterOn, image)
+
+	def _openImageMenu(self, image):
+		# Como el clic derecho: menú contextual de la imagen, y el usuario elige.
+		image.setFocus()
+		self._waitForImageFocus(image, FOCUS_POLL_ATTEMPTS)
+
+	def _waitForImageFocus(self, image, attemptsLeft):
+		# Mayúsculas+F10 solo con el foco ya en la imagen: si no, abriría otro menú.
+		if api.getFocusObject() == image:
+			_sendKey("shift+f10")
+			_callLater(MENU_POLL_MS * 5, self._logOpenMenu)
+			return
+		if attemptsLeft > 0:
+			_callLater(MENU_POLL_MS, self._waitForImageFocus, image, attemptsLeft - 1)
+			return
+		log.debug("teamsChat: el foco no llegó a la imagen")
+		ui.message("No se pudo abrir el menú de la imagen")
+
+	def _logOpenMenu(self):
+		"""Anota las opciones del menú abierto, para conocer las de las imágenes."""
+		focus = api.getFocusObject()
+		if _role(focus) != Role.MENUITEM:
+			log.debug(f"teamsChat: tras Mayúsculas+F10 el foco está en {_role(focus)} {_name(focus)!r}")
+			return
+		names = [_name(o) for o in _children(focus.parent)]
+		log.debug(f"teamsChat: menú de la imagen: {names!r}")
 
 	def _downloadAttachment(self, att):
 		# Igual que a mano: menú contextual del adjunto y opción "Descargar",
