@@ -9,6 +9,7 @@ Permite leer los últimos mensajes de un chat sin mover el foco ni buscarlos con
 ## Características
 
 - **Leer mensajes con un atajo.** Alt+0 lee el último mensaje del chat abierto, Alt+1 el anterior y así hasta Alt+9, el décimo empezando por abajo. Funciona aunque el foco esté en el cuadro de redacción.
+- **Recorrer todo el chat con Alt+flechas.** El complemento recuerda el último mensaje leído (el cursor). Alt+flecha arriba lee el anterior y Alt+flecha abajo el siguiente, así que después de Alt+9 puedes seguir subiendo. Al llegar al principio de los mensajes cargados, Teams carga los anteriores y basta con volver a pulsar. El cursor vuelve a empezar al cambiar de chat.
 - **Tus mensajes se leen como "Tú"**, sin repetir tu nombre.
 - **Respuestas con cita:** primero se dice a quién responde, luego el mensaje y al final la cita: "Respondiendo a Luis, Ana, de acuerdo, Mensaje citado: …". Si la cita es tuya se dice "Respondiendo a ti".
 - **Archivos adjuntos:** se anuncian al leer el mensaje: "Ana: te paso el informe. Adjunto: informe.pdf".
@@ -26,6 +27,9 @@ Todos funcionan dentro de Teams, con la fila superior de números o con el tecla
 | Alt+0 a Alt+9 | Lee el mensaje indicado: 0 es el último, 9 el décimo desde abajo |
 | Alt+número dos veces seguidas | Copia el texto del mensaje al portapapeles |
 | NVDA+Alt+0 a NVDA+Alt+9 | Abre la ventana de acciones del mensaje |
+| Alt+flecha arriba | Lee el mensaje anterior al último leído (sin mensaje leído, empieza por el último) |
+| Alt+flecha abajo | Lee el mensaje siguiente al último leído |
+| NVDA+Alt+Intro o NVDA+Alt+Espacio | Abre la ventana de acciones del último mensaje leído |
 | NVDA+Alt+E | Lleva el foco al cuadro de redacción del chat |
 
 En la ventana de acciones, las flechas recorren la lista, Intro ejecuta la acción seleccionada y Escape cierra sin hacer nada.

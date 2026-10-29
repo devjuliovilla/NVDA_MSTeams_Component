@@ -43,6 +43,7 @@ MAX_FALLBACK_NODES = 1500
 MAX_PANE_NODES = 1500
 MAX_TEXT_DEPTH = 15
 MAX_MY_NAME_SCAN = 30
+MAX_DUMP_NODES = 400
 
 # Segundos entre pulsaciones para contar como doble pulsación.
 REPEAT_WINDOW = 0.5
@@ -56,6 +57,7 @@ FOCUS_POLL_ATTEMPTS = 10
 DOWNLOAD_ITEM_NAME = "Descargar"
 
 SCRIPT_CATEGORY = "Teams Chat"
+NO_CHAT_LIST_MESSAGE = "No se encontró la lista de mensajes. Abre un chat."
 
 
 def _attrs(obj):
@@ -296,15 +298,64 @@ class MessageActionsDialog(wx.Dialog):
 		self.CentreOnScreen()
 
 
+def _messageBody(child):
+	"""Cuerpo del mensaje de un hijo de la lista, o None si es un encabezado o separador."""
+	if _role(child) == Role.HEADING:
+		return None
+	return _findDescendant(child, lambda o: _domId(o).startswith(BODY_ID_PREFIX), 3)
+
+
 def _iterMessages(chatList):
 	"""Recorre los mensajes de abajo hacia arriba, saltando encabezados y separadores."""
 	child = chatList.lastChild
 	while child:
-		if _role(child) != Role.HEADING:
-			body = _findDescendant(child, lambda o: _domId(o).startswith(BODY_ID_PREFIX), 3)
-			if body:
-				yield child, body
+		body = _messageBody(child)
+		if body:
+			yield child, body
 		child = child.previous
+
+
+def _neighbourMessage(container, older):
+	"""(contenedor, cuerpo) del mensaje más antiguo (older) o más reciente junto a container."""
+	child = container.previous if older else container.next
+	while child:
+		body = _messageBody(child)
+		if body:
+			return child, body
+		child = child.previous if older else child.next
+	return None
+
+
+def _dumpTree(root):
+	"""Líneas con rol, nombre, valor, estados y atributos de cada nodo bajo root."""
+	lines = []
+	stack = [(root, 0)]
+	while stack and len(lines) < MAX_DUMP_NODES:
+		node, depth = stack.pop()
+		role = _role(node)
+		try:
+			value = node.value
+		except Exception:
+			value = None
+		try:
+			description = node.description
+		except Exception:
+			description = None
+		try:
+			states = sorted(s.name for s in node.states)
+		except Exception:
+			states = []
+		try:
+			actions = [node.getActionName(i) for i in range(node.actionCount)]
+		except Exception:
+			actions = []
+		lines.append(
+			f"{'  ' * depth}{role.name if role else None} name={_name(node)!r} value={value!r} "
+			f"description={description!r} states={states} actions={actions} attrs={dict(_attrs(node))!r}"
+		)
+		if depth < MAX_TEXT_DEPTH:
+			stack.extend((child, depth + 1) for child in reversed(_children(node)))
+	return lines
 
 
 class AppModule(appModuleHandler.AppModule):
@@ -315,6 +366,12 @@ class AppModule(appModuleHandler.AppModule):
 		**{f"kb:NVDA+alt+{i}": f"messageActions{i}" for i in range(10)},
 		**{f"kb:NVDA+alt+numLockNumpad{i}": f"messageActions{i}" for i in range(10)},
 		"kb:NVDA+alt+e": "focusComposeBox",
+		"kb:alt+upArrow": "olderMessage",
+		"kb:alt+downArrow": "newerMessage",
+		"kb:NVDA+alt+enter": "cursorActions",
+		"kb:NVDA+alt+numpadEnter": "cursorActions",
+		"kb:NVDA+alt+space": "cursorActions",
+		"kb:NVDA+alt+shift+d": "dumpMessage",
 	}
 
 	def __init__(self, *args, **kwargs):
@@ -329,6 +386,9 @@ class AppModule(appModuleHandler.AppModule):
 		# Abrimos un menú y el usuario cambió de ventana antes de usarlo:
 		# los menús de Teams no se cierran solos, así que lo cerramos al volver.
 		self._closeMenuOnReturn = False
+		# Cursor de mensajes: (título del documento, id del cuerpo, contenedor)
+		# del último mensaje leído. Alt+flechas se mueven desde él.
+		self._cursor = None
 
 	def event_appModule_gainFocus(self):
 		if self._closeMenuOnReturn:
@@ -456,7 +516,7 @@ class AppModule(appModuleHandler.AppModule):
 		found = time.perf_counter()
 		if chatList is None:
 			log.debug(f"teamsChat: lista no encontrada en {(found - start) * 1000:.0f} ms")
-			ui.message("No se encontró la lista de mensajes. Abre un chat.")
+			ui.message(NO_CHAT_LIST_MESSAGE)
 			return None, None
 		msg, count = self._getMessage(chatList, index)
 		log.debug(
@@ -465,7 +525,75 @@ class AppModule(appModuleHandler.AppModule):
 		)
 		if msg is None:
 			ui.message(f"Solo hay {count} mensajes cargados" if count else "No hay mensajes cargados")
+		else:
+			self._setCursor(msg)
 		return msg, chatList
+
+	def _setCursor(self, msg):
+		self._cursor = (self._currentDocName(), _domId(msg.body), msg.container)
+
+	def _cursorMessage(self, chatList):
+		"""(contenedor, cuerpo) del mensaje del cursor, o None si no hay cursor
+		en este chat o el mensaje ya no está cargado."""
+		if self._cursor is None:
+			return None
+		docName, bodyId, container = self._cursor
+		if docName != self._currentDocName():
+			# Otro chat: el cursor empieza de nuevo.
+			self._cursor = None
+			return None
+		body = _messageBody(container)
+		if body is not None and _domId(body) == bodyId and container.parent == chatList:
+			return container, body
+		# Teams volvió a dibujar la lista: buscar el mismo mensaje por su id.
+		for container, body in _iterMessages(chatList):
+			if _domId(body) == bodyId:
+				return container, body
+		log.debug("teamsChat: el mensaje del cursor ya no está cargado")
+		return None
+
+	def _moveCursor(self, gesture, older):
+		chatList, _method = self._findChatList()
+		if chatList is None:
+			# Fuera de un chat, la tecla hace lo de siempre en Teams.
+			gesture.send()
+			return
+		hadCursor = self._cursor is not None and self._cursor[0] == self._currentDocName()
+		current = self._cursorMessage(chatList)
+		if current is None:
+			# Sin cursor en este chat: se empieza por el último mensaje.
+			target = next(_iterMessages(chatList), None)
+			if target is None:
+				ui.message("No hay mensajes cargados")
+				return
+			if hadCursor:
+				ui.message("El mensaje en el que estabas ya no está cargado. Vuelvo al último.")
+		else:
+			target = _neighbourMessage(current[0], older)
+			if target is None:
+				if older:
+					self._loadOlderMessages(chatList)
+				else:
+					ui.message("Último mensaje")
+				return
+		msg = _parseMessage(*target)
+		self._setCursor(msg)
+		self._speakMessage(msg, chatList)
+
+	def _loadOlderMessages(self, chatList):
+		"""Teams solo carga los mensajes recientes y trae los anteriores al
+		desplazar la lista hacia arriba: mostramos el principio de la lista."""
+		try:
+			chatList.firstChild.scrollIntoView()
+		except Exception:
+			log.debugWarning("teamsChat: no se pudo desplazar la lista", exc_info=True)
+		ui.message("Principio de los mensajes cargados. Pulsa de nuevo para seguir si Teams carga más.")
+
+	def _speakMessage(self, msg, chatList):
+		if msg.isMine:
+			self._myName = msg.author or self._myName
+		myName = self._getMyName(chatList) if msg.quoteText is not None else self._myName
+		ui.message(msg.speechText(myName))
 
 	def _readMessage(self, index):
 		# Contamos las pulsaciones nosotros, desde que terminó la anterior:
@@ -492,16 +620,42 @@ class AppModule(appModuleHandler.AppModule):
 			presses = 1
 			msg, chatList = self._locateMessage(index)
 			if msg is not None:
-				if msg.isMine:
-					self._myName = msg.author or self._myName
-				myName = self._getMyName(chatList) if msg.quoteText is not None else self._myName
-				ui.message(msg.speechText(myName))
+				self._speakMessage(msg, chatList)
 		self._lastPress = (index, time.perf_counter(), presses, msg)
 
 	def _showMessageActions(self, index):
 		msg, chatList = self._locateMessage(index)
-		if msg is None:
+		if msg is not None:
+			self._showActionsFor(msg, chatList)
+
+	def _showCursorActions(self):
+		chatList, _method = self._findChatList()
+		if chatList is None:
+			ui.message(NO_CHAT_LIST_MESSAGE)
 			return
+		current = self._cursorMessage(chatList)
+		if current is None:
+			# Sin cursor: el último mensaje, como Alt+flecha arriba.
+			self._showMessageActions(0)
+			return
+		self._showActionsFor(_parseMessage(*current), chatList)
+
+	def _dumpMessage(self):
+		"""Herramienta temporal: vuelca al registro el árbol completo del mensaje
+		del cursor, para estudiar cómo expone Teams imágenes y otros contenidos.
+		Usa el nivel info a propósito, porque lo pide el usuario: incluye el texto del mensaje."""
+		chatList, _method = self._findChatList()
+		if chatList is None:
+			ui.message(NO_CHAT_LIST_MESSAGE)
+			return
+		current = self._cursorMessage(chatList) or next(_iterMessages(chatList), None)
+		if current is None:
+			ui.message("No hay mensajes cargados")
+			return
+		log.info("teamsChat: volcado del mensaje\n" + "\n".join(_dumpTree(current[0])))
+		ui.message("Mensaje volcado en el registro de NVDA")
+
+	def _showActionsFor(self, msg, chatList):
 		myName = self._getMyName(chatList) if msg.quoteText is not None else self._myName
 		actions = self._buildActions(msg)
 		wx.CallAfter(self._runActionsDialog, msg.speechText(myName), actions)
@@ -719,7 +873,7 @@ def _positionText(index):
 
 def _makeScript(name, doc, handler):
 	def script(self, gesture):
-		handler(self)
+		handler(self, gesture)
 	script.__name__ = f"script_{name}"
 	script.__doc__ = doc
 	script.category = SCRIPT_CATEGORY
@@ -734,18 +888,38 @@ for _i in range(10):
 	setattr(AppModule, f"script_readMessage{_i}", _makeScript(
 		f"readMessage{_i}",
 		f"Lee el mensaje {_i} del chat ({_positionText(_i)}). Dos pulsaciones lo copian.",
-		lambda self, i=_i: self._readMessage(i),
+		lambda self, gesture, i=_i: self._readMessage(i),
 	))
 	setattr(AppModule, f"script_messageActions{_i}", _makeScript(
 		f"messageActions{_i}",
 		f"Muestra las acciones del mensaje {_i} del chat ({_positionText(_i)}): "
 		"copiar, menú de Teams, enlaces y adjuntos.",
-		lambda self, i=_i: self._showMessageActions(i),
+		lambda self, gesture, i=_i: self._showMessageActions(i),
 	))
 del _i
 
 AppModule.script_focusComposeBox = _makeScript(
 	"focusComposeBox",
 	"Lleva el foco al cuadro de redacción del chat abierto.",
-	lambda self: self._focusComposeBox(),
+	lambda self, gesture: self._focusComposeBox(),
+)
+AppModule.script_olderMessage = _makeScript(
+	"olderMessage",
+	"Lee el mensaje anterior al último leído. Sin mensaje leído, empieza por el último.",
+	lambda self, gesture: self._moveCursor(gesture, older=True),
+)
+AppModule.script_newerMessage = _makeScript(
+	"newerMessage",
+	"Lee el mensaje siguiente al último leído.",
+	lambda self, gesture: self._moveCursor(gesture, older=False),
+)
+AppModule.script_cursorActions = _makeScript(
+	"cursorActions",
+	"Muestra las acciones del último mensaje leído.",
+	lambda self, gesture: self._showCursorActions(),
+)
+AppModule.script_dumpMessage = _makeScript(
+	"dumpMessage",
+	"Desarrollo: vuelca al registro de NVDA la estructura del último mensaje leído.",
+	lambda self, gesture: self._dumpMessage(),
 )
