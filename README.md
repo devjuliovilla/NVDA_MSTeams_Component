@@ -4,7 +4,7 @@ Complemento para el lector de pantalla [NVDA](https://www.nvaccess.org/) que fac
 
 Permite leer los últimos mensajes de un chat sin mover el foco ni buscarlos con el ratón, copiarlos y abrir sus enlaces y archivos adjuntos desde una ventana accesible.
 
-> Versión 0.1.7. Probada con NVDA 2026.2 y Teams en español: lectura y copia de mensajes, respuestas con cita, ventana de acciones, enlaces, menú de opciones de Teams, adjuntos (visor, navegador, descarga y copiar dirección) y atajo al cuadro de redacción.
+Versión estable 0.1.10. Probada con NVDA 2026.2 y Teams en español: lectura y copia de mensajes, respuestas con cita, ventana de acciones, enlaces, menú de opciones de Teams, adjuntos (visor, navegador, descarga y copiar dirección), imágenes y recorrido del chat con Alt+flechas. En los mensajes con varios archivos adjuntos hay mejoras previstas para una versión posterior.
 
 ## Características
 
